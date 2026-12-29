@@ -30,6 +30,9 @@ global gMargin := 0            ; 窗口内热点位置的边距
 global gWinW := 0, gWinH := 0
 global gHdcWin := 0, gMemDC := 0, gHbm := 0, gOldBmp := 0, gKeyBrush := 0
 global gHCursor := 0, gHx := 0, gHy := 0, gCw := 0, gCh := 0
+global gHDrawCursor := 0               ; 实际用于绘制的光标句柄（系统光标隐藏期间为原始图像副本）
+global gCursorCopies := Map()          ; 系统标准光标句柄 -> 原始图像副本
+global gCursorHidden := false          ; 是否已把系统光标替换为透明光标
 global gTimerFast := false
 global gPaused := false                ; 用户从托盘菜单暂停放大时为 true
 
@@ -56,6 +59,13 @@ global gLangPref := "auto"      ; 用户偏好：auto / zh / en
 iconFile := FindIconFile()
 if (iconFile)
     TraySetIcon(iconFile)
+
+; 若上次异常退出时系统光标被替换成了透明光标，启动时先恢复一次
+DllCall("SystemParametersInfoW", "UInt", 0x57, "UInt", 0, "Ptr", 0, "UInt", 0)
+
+; 正常退出 / 重新加载脚本时恢复系统光标
+OnExit(OnScriptExit)
+OnError(OnScriptError)
 
 CoordMode("Mouse", "Screen")
 MouseGetPos(&gLastX, &gLastY)
@@ -124,8 +134,7 @@ SampleMouse() {
         EnableFastTimer()
     }
 
-    ; 显示期间若光标形状变了（箭头 / I 型 / 手型），实时换图
-    ; 注意：形状变了必须重画，否则 1:1 遮盖层仍是旧形状，系统新光标会露出来
+    ; 显示期间若光标形状变了（箭头 / I 型 / 手型），实时换图并重画
     ci := Buffer(A_PtrSize = 8 ? 24 : 20, 0)
     NumPut("UInt", ci.Size, ci, 0)
     if (DllCall("GetCursorInfo", "Ptr", ci)) {
@@ -155,11 +164,15 @@ SampleMouse() {
 
 ; ==================== 光标形状 ====================
 UpdateCursorShape(hCur) {
-    global gHCursor, gHx, gHy
+    global gHCursor, gHDrawCursor, gHx, gHy, gCursorCopies
+
+    ; 系统光标被替换成透明光标后句柄值不变，但图形已经透明；
+    ; 所以标准光标改用隐藏前缓存的原始图像副本来读取热点和绘制
+    drawCur := gCursorCopies.Has(hCur) ? gCursorCopies[hCur] : hCur
 
     hx := 0, hy := 0
     ii := Buffer(A_PtrSize = 8 ? 32 : 20, 0)
-    if DllCall("GetIconInfo", "Ptr", hCur, "Ptr", ii) {
+    if DllCall("GetIconInfo", "Ptr", drawCur, "Ptr", ii) {
         hx := NumGet(ii, 4, "UInt")
         hy := NumGet(ii, 8, "UInt")
         hbmMask := NumGet(ii, A_PtrSize = 8 ? 16 : 12, "Ptr")
@@ -171,15 +184,93 @@ UpdateCursorShape(hCur) {
     }
 
     gHCursor := hCur
+    gHDrawCursor := drawCur
     gHx := hx
     gHy := hy
+}
+
+; ==================== 隐藏系统光标 ====================
+; 系统光标由 Windows 直接绘制在所有窗口之上，普通窗口无法用 1:1 的图形把它盖住。
+; 所以在放大层显示期间，用全透明光标替换全部系统标准光标（SetSystemCursor），
+; 放大层隐藏后再用 SPI_SETCURSORS 恢复用户原来的光标方案。
+CursorIdList() {
+    ; OCR_NORMAL / IBEAM / WAIT / CROSS / UPARROW
+    ; / SIZENWSE / SIZENESW / SIZEWE / SIZENS / SIZEALL
+    ; / NO / HAND / APPSTARTING / HELP / PIN / PERSON
+    return [32512, 32513, 32514, 32515, 32516
+        , 32642, 32643, 32644, 32645, 32646
+        , 32648, 32649, 32650, 32651, 32671, 32672]
+}
+
+; 32×32 单色全透明光标：AND=1（保留屏幕），XOR=0（不反色）
+CreateBlankCursor() {
+    andMask := Buffer(128, 0xFF)
+    xorMask := Buffer(128, 0x00)
+    hInst := DllCall("GetModuleHandleW", "Ptr", 0, "Ptr")
+    return DllCall("CreateCursor", "Ptr", hInst, "Int", 0, "Int", 0
+        , "Int", 32, "Int", 32, "Ptr", andMask, "Ptr", xorMask, "Ptr")
+}
+
+; 缓存各标准光标的原始图像，并把系统光标全部替换为透明光标
+HideSystemCursors() {
+    global gCursorCopies, gCursorHidden
+    if (gCursorHidden)
+        return
+
+    gCursorCopies := Map()
+    validIds := []
+    for id in CursorIdList() {
+        h := DllCall("LoadCursorW", "Ptr", 0, "Ptr", id, "Ptr")
+        if (!h)
+            continue
+        validIds.Push(id)
+        if (!gCursorCopies.Has(h)) {
+            copy := DllCall("CopyIcon", "Ptr", h, "Ptr")
+            if (copy)
+                gCursorCopies[h] := copy
+        }
+    }
+
+    for id in validIds {
+        ; SetSystemCursor 会销毁传入的句柄，所以每次都要新建一个透明光标
+        blank := CreateBlankCursor()
+        if (blank)
+            DllCall("SetSystemCursor", "Ptr", blank, "UInt", id, "Int")
+    }
+    gCursorHidden := true
+}
+
+RestoreSystemCursors() {
+    global gCursorCopies, gCursorHidden, gHDrawCursor, gHCursor
+    if (!gCursorHidden)
+        return
+
+    ; 重新加载用户当前的系统光标方案（不带 SPIF_SENDCHANGE，不广播）
+    DllCall("SystemParametersInfoW", "UInt", 0x57, "UInt", 0, "Ptr", 0, "UInt", 0)
+    for h, copy in gCursorCopies
+        DllCall("DestroyCursor", "Ptr", copy)
+    gCursorCopies := Map()
+    gCursorHidden := false
+    gHDrawCursor := 0
+    gHCursor := 0
+}
+
+; 正常退出 / 重新加载脚本时恢复系统光标，避免光标保持透明
+OnScriptExit(*) {
+    RestoreSystemCursors()
+}
+
+; 未处理错误发生时也先恢复系统光标，再交给 AHK 显示错误
+OnScriptError(*) {
+    RestoreSystemCursors()
+    return 0
 }
 
 ; ==================== 放大光标窗口 ====================
 CreateOverlay(x, y) {
     global gOverlay, gScale, gDrawnScale, gMargin, gWinW, gWinH
     global gHdcWin, gMemDC, gHbm, gOldBmp, gKeyBrush
-    global gCw, gCh, gHCursor, SCALE_MAX
+    global gCw, gCh, SCALE_MAX
 
     ; 当前光标的图形与热点
     ci := Buffer(A_PtrSize = 8 ? 24 : 20, 0)
@@ -190,7 +281,6 @@ CreateOverlay(x, y) {
     if (!hCursor)
         return
 
-    UpdateCursorShape(hCursor)
     gCw := DllCall("GetSystemMetrics", "Int", 13)   ; SM_CXCURSOR
     gCh := DllCall("GetSystemMetrics", "Int", 14)   ; SM_CYCURSOR
 
@@ -206,6 +296,10 @@ CreateOverlay(x, y) {
     WinSetExStyle("+0x20 +0x80000 +0x08000000", "ahk_id " g.Hwnd)
     WinSetTransColor("010101", "ahk_id " g.Hwnd)
     DetectHiddenWindows(false)
+
+    ; 放大层显示前隐藏系统小光标，之后只显示窗口中绘制的放大光标
+    HideSystemCursors()
+    UpdateCursorShape(hCursor)
     g.Show("NoActivate x" (x - gMargin) " y" (y - gMargin) " w" gWinW " h" gWinH)
     ; 置于置顶窗口组的最上层
     DllCall("SetWindowPos", "Ptr", g.Hwnd, "Ptr", -1, "Int", 0, "Int", 0, "Int", 0, "Int", 0
@@ -244,15 +338,12 @@ DisableFastTimer() {
     SetTimer(SampleMouse, TIMER_IDLE)
 }
 
-; 按指定倍数把光标画到内存位图，再一次性贴到窗口（避免闪烁）
-;
-; 关键：系统光标永远画在屏幕最上层，我们无法「擦除」它。
-; 但可以在覆盖层上先用 1:1 的原始光标形状画一遍 —— 这一笔和系统光标完全重叠，
-; 颜色键透明让只有光标笔画部分不透明，正好把系统光标盖住；
-; 随后再在同一位置画放大的光标。于是屏幕上只剩放大的那一个，看不到小光标。
+; 按指定倍数把光标画到内存位图，再一次性贴到窗口（避免闪烁）。
+; 显示期间系统光标已被替换为透明光标（见 HideSystemCursors），
+; 这里只绘制放大后的光标，因此屏幕上只会看到一个放大的指针。
 DrawOverlay(scaleFactor) {
     global gMemDC, gHdcWin, gWinW, gWinH, gKeyBrush
-    global gHCursor, gHx, gHy, gCw, gCh, gMargin
+    global gHDrawCursor, gHx, gHy, gCw, gCh, gMargin
 
     rect := Buffer(16)
     NumPut("Int", 0, rect, 0)
@@ -261,19 +352,14 @@ DrawOverlay(scaleFactor) {
     NumPut("Int", gWinH, rect, 12)
     DllCall("FillRect", "Ptr", gMemDC, "Ptr", rect, "Ptr", gKeyBrush)
 
-    ; 第一步：按 1:1 画一遍当前光标，用来遮住系统光标（热点对齐到窗口中心）
-    if (gHCursor) {
-        DllCall("DrawIconEx", "Ptr", gMemDC, "Int", gMargin - gHx, "Int", gMargin - gHy
-            , "Ptr", gHCursor, "Int", gCw, "Int", gCh, "UInt", 0, "Ptr", 0, "UInt", 3)   ; DI_NORMAL
+    if (gHDrawCursor) {
+        dw := Round(gCw * scaleFactor)
+        dh := Round(gCh * scaleFactor)
+        dx := gMargin - Round(gHx * scaleFactor)
+        dy := gMargin - Round(gHy * scaleFactor)
+        DllCall("DrawIconEx", "Ptr", gMemDC, "Int", dx, "Int", dy, "Ptr", gHDrawCursor
+            , "Int", dw, "Int", dh, "UInt", 0, "Ptr", 0, "UInt", 3)   ; DI_NORMAL
     }
-
-    ; 第二步：画放大的光标
-    dw := Round(gCw * scaleFactor)
-    dh := Round(gCh * scaleFactor)
-    dx := gMargin - Round(gHx * scaleFactor)
-    dy := gMargin - Round(gHy * scaleFactor)
-    DllCall("DrawIconEx", "Ptr", gMemDC, "Int", dx, "Int", dy, "Ptr", gHCursor
-        , "Int", dw, "Int", dh, "UInt", 0, "Ptr", 0, "UInt", 3)   ; DI_NORMAL
 
     DllCall("BitBlt", "Ptr", gHdcWin, "Int", 0, "Int", 0, "Int", gWinW, "Int", gWinH
         , "Ptr", gMemDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)   ; SRCCOPY
@@ -314,6 +400,7 @@ HideOverlay() {
         try gOverlay.Destroy()
     }
     gOverlay := 0
+    RestoreSystemCursors()
     gScale := 1.0
     gDrawnScale := 0
 }
