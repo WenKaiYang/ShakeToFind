@@ -45,7 +45,7 @@ A "find my mouse" tool for Windows: once the mouse moves faster than normal, the
 | 🪶 | Lightweight: a single AutoHotkey script, clean install and uninstall |
 | 🔒 | No administrator rights; installs under `%LOCALAPPDATA%`, never touches system folders |
 | 🌐 | Fully local — **no network calls, no data collection** |
-| 🎨 | Ships with a custom icon, consistent across the installer, shortcuts, tray and taskbar |
+| 🎨 | Ships with a custom icon, consistent across the installer, shortcuts and tray |
 | 🗣️ | Interface language: the tray menu and tooltips follow the Windows display language by default (Simplified Chinese / English) and can be switched anytime |
 | ⚙️ | Sensitivity and zoom factor are plain parameters at the top of the script |
 
@@ -76,8 +76,10 @@ Grab the latest `ShakeToFind-Setup-<version>.exe` from [Releases](https://github
 ## Usage
 
 - The installer enables auto-start by default: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ShakeToFind.lnk`
-- Exit: right-click the ShakeToFind (magnifier) tray icon → Exit (on the Simplified Chinese interface: 退出).
-- After editing the script: right-click the ShakeToFind tray icon → Reload Script (on the Simplified Chinese interface: 重新加载脚本).
+- The right-click menu of the ShakeToFind (magnifier) tray icon keeps only what is needed:
+  - **Pause Zoom**: temporarily disable the zoom effect (checked while paused); click again to resume
+  - **Language**: switch the interface language
+  - **Exit**: quit the app
 - Preview the zoom effect (installed version):
 
 ```powershell
@@ -144,7 +146,7 @@ A: See "Tuning sensitivity / appearance" below.
 
 ## Tuning sensitivity / appearance
 
-Open `ShakeToFind.ahk` in Notepad, change the parameters at the top, save, then choose Reload Script from the tray menu (on the Simplified Chinese interface: 重新加载脚本):
+Open `ShakeToFind.ahk` in Notepad, change the parameters at the top, save, then exit from the tray menu and start ShakeToFind again:
 
 | Parameter | Default | Description |
 | --- | --- | --- |
@@ -161,7 +163,7 @@ Open `ShakeToFind.ahk` in Notepad, change the parameters at the top, save, then 
 
 ## Icon
 
-The installer, the Start-menu / startup shortcuts, the uninstall entry, the tray icon and the script's main window (the one shown in the taskbar / Alt+Tab after choosing Open) all share one brand icon: `assets\icon\ShakeToFind.ico` (10 sizes, 16–256).
+The installer, the Start-menu / startup shortcuts, the uninstall entry and the tray icon all share one brand icon: `assets\icon\ShakeToFind.ico` (10 sizes, 16–256).
 
 It is a magnifier with an enlarged pointer: the lens means "find the mouse", the pointer inside means "the pointer that grows". The ice-white lens keeps it readable down to 16 px; the cyan→indigo rim and the amber handle end give it its identity.
 
